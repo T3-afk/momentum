@@ -1,9 +1,10 @@
-const CACHE="momentum-pwa-v27-3";
+const CACHE="momentum-pwa-v27-4";
 const APP_SHELL=[
   "./",
   "./index.html",
   "./manifest.webmanifest",
   "./cloud-config.js",
+  "./cloud-merge.js",
   "./persona-overhaul.css",
   "./persona-overhaul.js",
   "./persona-motion.css",
@@ -43,7 +44,7 @@ self.addEventListener("fetch",event=>{
   const url=new URL(event.request.url);
   if(url.origin!==self.location.origin)return;
 
-  if(/\/(cloud-config\.js|persona-(overhaul|motion)\.(js|css))$/.test(url.pathname)){
+  if(/\/(cloud-config\.js|cloud-merge\.js|persona-(overhaul|motion)\.(js|css))$/.test(url.pathname)){
     event.respondWith(
       fetch(event.request,{cache:"no-store"})
         .then(response=>{

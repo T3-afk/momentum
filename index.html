@@ -14,6 +14,7 @@
 <link rel="icon" href="./app-icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="./icon-180.png">
 <script src="./cloud-config.js"></script>
+<script src="./cloud-merge.js"></script>
 
 <title>Momentum</title>
 <style>
@@ -5294,6 +5295,7 @@ async function importMomentumBackup(file){
 
     localStorage.setItem(KEY,JSON.stringify(normalize(data)));
     localStorage.setItem(CLOUD_LOCAL_TS_KEY,String(Date.now()));
+    if(typeof markCloudDirty==="function")markCloudDirty();
 
     if(parsed?.media?.soundtrack?.data){
       const b=dataURLToBlob(parsed.media.soundtrack.data);
@@ -5416,10 +5418,15 @@ function renderAfterCloudChange(){
 }
 
 const momentumLocalSave=save;
+/* Set by every user save, cleared once that exact save is in the cloud. Unlike the timestamp
+   it never compares two devices' clocks. */
+const CLOUD_DIRTY_KEY="momentum-cloud-dirty-v1";
+function markCloudDirty(){localStorage.setItem(CLOUD_DIRTY_KEY,`${Date.now()}-${Math.random().toString(36).slice(2)}`)}
+function cloudDirty(){return !!localStorage.getItem(CLOUD_DIRTY_KEY)}
 save=function(data){
   momentumLocalSave(data);
   localStorage.setItem(CLOUD_LOCAL_TS_KEY,String(Date.now()));
-  if(!cloudState.applyingRemote)scheduleCloudUpload()
+  if(!cloudState.applyingRemote){markCloudDirty();scheduleCloudUpload()}
 };
 
 const CLOUD_MEDIA_BUCKET="momentum-media";
@@ -5566,7 +5573,7 @@ async function connectCloudUser(){
       if(row?.device_id===cloudDeviceId())return;
       const remoteTs=Date.parse(row?.updated_at||0)||0;
       if(remoteTs<=cloudState.lastRemoteAt)return;
-      applyCloudRow(row)
+      smartCloudSync().catch(err=>setCloudStatus(`Sync paused: ${err.message||err}`,"error"))
     })
     .subscribe();
 
@@ -5583,12 +5590,33 @@ async function getCloudRow(){
   if(error)throw error;
   return data
 }
+/* 27.4: the cloud copy this device last synced with ("base"), kept in IndexedDB by cloud-merge.js.
+   It tells "the other device changed something" apart from "this device changed something",
+   so a device that missed an update merges instead of overwriting it. */
+const sameCloudStamp=(a,b)=>(Date.parse(a||0)||0)===(Date.parse(b||0)||0);
+async function readCloudBase(){
+  return cloudState.user&&window.MomentumCloudMerge?MomentumCloudMerge.getBase(cloudState.user.id):null
+}
+async function rememberCloudBase(updatedAt,data){
+  if(cloudState.user&&window.MomentumCloudMerge)await MomentumCloudMerge.setBase(cloudState.user.id,{updatedAt:String(updatedAt||""),data})
+}
+async function getCloudHead(){
+  if(!cloudState.client||!cloudState.user)return null;
+  const {data,error}=await cloudState.client.from("momentum_saves").select("updated_at,device_id").eq("user_id",cloudState.user.id).maybeSingle();
+  if(error)throw error;
+  return data
+}
+/* One cloud operation at a time, so a scheduled upload never races a sync. */
+let cloudQueue=Promise.resolve();
+function cloudSerial(fn){const run=cloudQueue.then(fn,fn);cloudQueue=run.catch(()=>{});return run}
+
 async function applyCloudRow(row){
   if(!row?.data)return;
   cloudState.applyingRemote=true;
   try{
     const merged=mergeCloudWithLocal(row.data);
     momentumLocalSave(merged);
+    localStorage.removeItem(CLOUD_DIRTY_KEY);
     const remoteTs=Date.parse(row.updated_at||new Date().toISOString())||Date.now();
     localStorage.setItem(CLOUD_LOCAL_TS_KEY,String(remoteTs));
     cloudState.lastRemoteAt=remoteTs;
@@ -5597,24 +5625,51 @@ async function applyCloudRow(row){
   }finally{
     cloudState.applyingRemote=false
   }
+  await rememberCloudBase(row.updated_at,row.data)
 }
-async function uploadCloudNow(includeMedia=false){
-  if(!cloudState.client||!cloudState.user)throw new Error("Sign in to Momentum Cloud first.");
-  if(includeMedia)await uploadAllCloudMedia();
+async function pushCloudData(data){
+  const mark=localStorage.getItem(CLOUD_DIRTY_KEY);
   const now=new Date().toISOString();
-  const payload={
-    user_id:cloudState.user.id,
-    data:sanitizeForCloud(load()),
-    updated_at:now,
-    device_id:cloudDeviceId()
-  };
-  const {error}=await cloudState.client.from("momentum_saves").upsert(payload,{onConflict:"user_id"});
+  const payload={user_id:cloudState.user.id,data,updated_at:now,device_id:cloudDeviceId()};
+  const {data:stored,error}=await cloudState.client.from("momentum_saves").upsert(payload,{onConflict:"user_id"}).select("updated_at").maybeSingle();
   if(error)throw error;
-  cloudState.lastUploadAt=Date.parse(now);
+  const stamp=stored?.updated_at||now;
+  cloudState.lastUploadAt=Date.parse(stamp)||Date.parse(now);
+  cloudState.lastRemoteAt=Math.max(cloudState.lastRemoteAt||0,cloudState.lastUploadAt);
   localStorage.setItem(CLOUD_LOCAL_TS_KEY,String(cloudState.lastUploadAt));
+  if(localStorage.getItem(CLOUD_DIRTY_KEY)===mark)localStorage.removeItem(CLOUD_DIRTY_KEY);
+  await rememberCloudBase(stamp,data);
   await syncNotificationJobs();
   setCloudStatus("This device is synced.","online")
 }
+async function mergeCloudAndUpload(row,base){
+  /* Normalize all three with this version's rules, so fields one app version adds by itself
+     do not look like edits. */
+  const prep=d=>sanitizeForCloud(cloudClone(d||{}));
+  const merged=normalize(MomentumCloudMerge.merge3(prep(base.data),prep(load()),prep(row.data)));
+  cloudState.applyingRemote=true;
+  try{momentumLocalSave(mergeCloudWithLocal(merged));renderAfterCloudChange()}
+  finally{cloudState.applyingRemote=false}
+  await pushCloudData(sanitizeForCloud(load()));
+  setCloudStatus("Merged this device's changes with another device's.","online")
+}
+async function uploadCloudInner(includeMedia=false,force=false){
+  if(!cloudState.client||!cloudState.user)throw new Error("Sign in to Momentum Cloud first.");
+  if(includeMedia)await uploadAllCloudMedia();
+  if(!force){
+    const base=await readCloudBase();
+    if(base){
+      const head=await getCloudHead();
+      if(head&&!sameCloudStamp(head.updated_at,base.updatedAt)){
+        const row=await getCloudRow();
+        if(row?.data)return mergeCloudAndUpload(row,base)
+      }
+    }
+  }
+  await pushCloudData(sanitizeForCloud(load()))
+}
+/* force: the Settings "Upload" button, which deliberately replaces the cloud copy. */
+function uploadCloudNow(includeMedia=false,force=false){return cloudSerial(()=>uploadCloudInner(includeMedia,force))}
 function scheduleCloudUpload(){
   clearTimeout(cloudState.uploadTimer);
   if(!cloudState.client||!cloudState.user)return;
@@ -5637,7 +5692,7 @@ function isEmptyMomentumSave(d){
 }
 let cloudSyncInFlight=null,cloudLastResume=0;
 function smartCloudSync(){
-  if(!cloudSyncInFlight)cloudSyncInFlight=runSmartCloudSync().finally(()=>{cloudSyncInFlight=null});
+  if(!cloudSyncInFlight)cloudSyncInFlight=cloudSerial(runSmartCloudSync).finally(()=>{cloudSyncInFlight=null});
   return cloudSyncInFlight
 }
 /* Pull newer changes whenever Momentum returns to the foreground (installed PWAs stay
@@ -5655,16 +5710,40 @@ async function runSmartCloudSync(){
   const row=await getCloudRow();
   const localTs=Number(localStorage.getItem(CLOUD_LOCAL_TS_KEY)||0);
 
-  if(!row){await uploadCloudNow(true);return}
+  if(!row){await uploadCloudInner(true);return}
 
   const remoteTs=Date.parse(row.updated_at||0)||0;
-  cloudState.lastRemoteAt=remoteTs;
+  cloudState.lastRemoteAt=Math.max(cloudState.lastRemoteAt||0,remoteTs);
 
-  if(!localTs||(isEmptyMomentumSave(load())&&!isEmptyMomentumSave(row.data)&&remoteTs))await applyCloudRow(row);
-  else if(remoteTs>localTs+1000)await applyCloudRow(row);
-  else if(localTs>remoteTs+1000)await uploadCloudNow();
-  else setCloudStatus("Cloud connected. Everything is up to date.","online")
+  if(!localTs||(isEmptyMomentumSave(load())&&!isEmptyMomentumSave(row.data)&&remoteTs)){await applyCloudRow(row);return}
+
+  const base=await readCloudBase();
+  if(base&&row.data){
+    const remoteChanged=!sameCloudStamp(row.updated_at,base.updatedAt),dirty=cloudDirty();
+    if(remoteChanged&&dirty)await mergeCloudAndUpload(row,base);
+    else if(remoteChanged)await applyCloudRow(row);
+    else if(dirty)await pushCloudData(sanitizeForCloud(load()));
+    else setCloudStatus("Cloud connected. Everything is up to date.","online");
+    return
+  }
+
+  /* First sync after updating to 27.4 (no base yet): the old newest-wins rule, once. */
+  if(remoteTs>localTs+1000)await applyCloudRow(row);
+  else if(localTs>remoteTs+1000)await pushCloudData(sanitizeForCloud(load()));
+  else{await rememberCloudBase(row.updated_at,row.data);setCloudStatus("Cloud connected. Everything is up to date.","online")}
 }
+/* A laptop window can stay open and visible for hours, and live updates can silently drop
+   (sleep, Wi-Fi changes). Check the cloud's timestamp every 45 seconds and on window focus;
+   only a changed timestamp downloads the whole save. */
+async function pollCloud(){
+  if(!cloudState.client||!cloudState.user||document.visibilityState==="hidden"||cloudSyncInFlight)return;
+  const base=await readCloudBase();
+  if(!base)return;
+  const head=await getCloudHead();
+  if((head&&!sameCloudStamp(head.updated_at,base.updatedAt))||cloudDirty())await smartCloudSync()
+}
+setInterval(()=>pollCloud().catch(err=>console.warn("[Momentum Cloud] check failed",err)),45000);
+window.addEventListener("focus",resumeCloudSync);
 async function cloudSignIn(){
   const email=$("cloudEmail").value.trim(),password=$("cloudPassword").value;
   if(!email||!password)return setCloudStatus("Enter your email and password.","error");
@@ -5849,7 +5928,7 @@ $("cloudSignInBtn")?.addEventListener("click",()=>cloudSignIn().catch(err=>setCl
 $("cloudSignUpBtn")?.addEventListener("click",()=>cloudSignUp().catch(err=>setCloudStatus(err.message,"error")));
 $("cloudSignOutBtn")?.addEventListener("click",()=>cloudSignOut().catch(err=>setCloudStatus(err.message,"error")));
 $("cloudSyncNowBtn")?.addEventListener("click",()=>smartCloudSync().catch(err=>setCloudStatus(err.message,"error")));
-$("cloudUploadBtn")?.addEventListener("click",()=>uploadCloudNow(true).catch(err=>setCloudStatus(err.message,"error")));
+$("cloudUploadBtn")?.addEventListener("click",()=>uploadCloudNow(true,true).catch(err=>setCloudStatus(err.message,"error")));
 $("cloudDownloadBtn")?.addEventListener("click",()=>downloadCloudNow().catch(err=>setCloudStatus(err.message,"error")));
 $("enablePushBtn")?.addEventListener("click",()=>enableMomentumPush().catch(err=>{
   console.error(err);$("pushStatus").textContent=err.message||"Could not enable notifications."
