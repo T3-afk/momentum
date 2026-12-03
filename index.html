@@ -5490,6 +5490,20 @@ async function downloadAllCloudMedia(){
     renderAfterCloudChange();setCloudStatus("Cloud data and media downloaded.","online")
   }
 }
+/* 27.5: Supabase's database API (PostgREST) has a known bug where its cached clock goes stale
+   and it rejects a fresh sign-in token with 401 "JWT issued at future" (PGRST303). The same
+   request succeeds a moment later, so retry it up to twice. */
+async function momentumCloudFetch(input,init){
+  let res=await fetch(input,init);
+  for(let i=0;i<2&&res.status===401;i++){
+    let body="";
+    try{body=await res.clone().text()}catch{}
+    if(!/PGRST303|issued at future/i.test(body))break;
+    await new Promise(r=>setTimeout(r,1000*(i+1)));
+    res=await fetch(input,init)
+  }
+  return res
+}
 async function loadSupabaseSDK(){
   if(cloudState.sdk)return cloudState.sdk;
   cloudState.sdk=await import("https://esm.sh/@supabase/supabase-js@2");
@@ -5522,7 +5536,8 @@ async function initCloud(){
   try{
     const {createClient}=await loadSupabaseSDK();
     cloudState.client=createClient(cfg.supabaseUrl,cfg.supabaseKey,{
-      auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}
+      auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true},
+      global:{fetch:momentumCloudFetch}
     });
 
     const {data:{session}}=await cloudState.client.auth.getSession();
@@ -5727,10 +5742,25 @@ async function runSmartCloudSync(){
     return
   }
 
-  /* First sync after updating to 27.4 (no base yet): the old newest-wins rule, once. */
-  if(remoteTs>localTs+1000)await applyCloudRow(row);
-  else if(localTs>remoteTs+1000)await pushCloudData(sanitizeForCloud(load()));
-  else{await rememberCloudBase(row.updated_at,row.data);setCloudStatus("Cloud connected. Everything is up to date.","online")}
+  /* First sync with no base (just updated, or sync never worked): the two saves may have
+     drifted apart, so keep everything from both. Items merge by id; where the same value
+     differs, the more recently saved copy wins. Something deleted on only one device may
+     come back once. */
+  const prep=d=>sanitizeForCloud(cloudClone(d||{}));
+  const local=prep(load()),remote=prep(row.data);
+  if(MomentumCloudMerge.same(local,remote)){
+    await rememberCloudBase(row.updated_at,row.data);
+    localStorage.removeItem(CLOUD_DIRTY_KEY);
+    setCloudStatus("Cloud connected. Everything is up to date.","online");
+    return
+  }
+  const merged=normalize(localTs>=remoteTs?MomentumCloudMerge.merge3(undefined,local,remote):MomentumCloudMerge.merge3(undefined,remote,local));
+  if(MomentumCloudMerge.same(prep(merged),remote)){await applyCloudRow(row);return}
+  cloudState.applyingRemote=true;
+  try{momentumLocalSave(mergeCloudWithLocal(merged));renderAfterCloudChange()}
+  finally{cloudState.applyingRemote=false}
+  await pushCloudData(sanitizeForCloud(load()));
+  setCloudStatus("Combined this device's save with the cloud save.","online")
 }
 /* A laptop window can stay open and visible for hours, and live updates can silently drop
    (sleep, Wi-Fi changes). Check the cloud's timestamp every 45 seconds and on window focus;

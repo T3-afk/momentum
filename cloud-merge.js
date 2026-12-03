@@ -53,6 +53,12 @@
       return out
     }
     if(typeof l==="number"&&typeof r==="number"&&typeof b==="number"&&ADDITIVE.test(path))return Math.max(0,l+r-b);
+    if(b===undefined){
+      /* No common copy to compare with (first sync): progress only moves forward. */
+      if(/\.done$/.test(path)&&typeof l==="boolean"&&typeof r==="boolean")return l||r;
+      if(/\.current$/.test(path)&&typeof l==="number"&&typeof r==="number")return Math.max(l,r);
+      if(/\.status$/.test(path)&&/^(completed|failed)/.test(String(r))&&String(l)==="active")return r
+    }
     return clone(l)
   }
 
