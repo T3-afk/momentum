@@ -2,7 +2,7 @@
    Loaded after the original single-file app. Existing save + Supabase structure stays intact. */
 (()=>{
   "use strict";
-  const VERSION="27.5.0";
+  const VERSION="27.6.0";
   const FLOOR_META=[
     null,
     {name:"Minor",max:.5,color:"#6f6f6f"},
@@ -165,7 +165,7 @@
       <div class="mementos-two"><div class="field"><label>Category</label><select id="mementoCategory"><option value="school">Productivity (School)</option><option value="home">Productivity (Home)</option><option value="health">Health</option></select></div><div class="field"><label>Deadline</label><input id="mementoDeadline" type="datetime-local" required></div></div>
       <div class="mementos-two"><div class="field"><label>Miss penalty</label><input id="mementoPenalty" type="number" min="0" step="0.1" value="1" required><small class="settings-note">This decides the Mementos floor and is deducted from that category on the missed deadline day.</small></div><div class="field"><label>Completion points</label><input id="mementoRewardPoints" type="number" min="0" step="0.1" value="1" required><small class="settings-note">Added to the day you clear the Request.</small></div></div>
       <div id="mementoFloorPreview" class="mementos-floor-preview"><b>Floor 2 • Low</b><span>−1 point if missed</span></div>
-      <div class="mementos-two"><div class="field"><label>Social Stat</label><select id="mementoStat"><option value="knowledge">Knowledge</option><option value="guts">Guts</option><option value="proficiency">Proficiency</option><option value="kindness">Kindness</option><option value="charm">Charm</option></select></div><div class="field"><label>Social Stat XP</label><input id="mementoXP" type="number" min="0" step="1" value="2" required></div></div>
+      <div class="mementos-two"><div class="field"><label>Social Stat</label><select id="mementoStat"><option value="knowledge">Knowledge</option><option value="guts">Guts</option><option value="proficiency">Proficiency</option><option value="kindness">Kindness</option><option value="charm">Charm</option><option value="imagination">Imagination</option></select></div><div class="field"><label>Social Stat XP</label><input id="mementoXP" type="number" min="0" step="1" value="2" required></div></div>
       <div class="modal-actions"><button type="button" class="ghost" id="cancelMemento">Cancel</button><button type="submit" class="btn">Locate Target</button></div>
     </form>`;document.body.append(dialog);
 
@@ -286,7 +286,7 @@
     cards.forEach((card,i)=>{
       const p=projects[i];if(!p)return;card.dataset.palaceId=p.id;card.classList.add("palace-card");
       const statKey=String(p.rewardStat||p.socialStat||p.stat||"knowledge").toLowerCase();
-      const signature=[p.id,p.status,p.routeSecured,statKey,(p.subtasks||[]).map(s=>s.done?1:0).join("")].join("|");if(card.dataset.palaceSignature===signature)return;card.dataset.palaceSignature=signature;const palaceThemes={knowledge:"var(--accent)",guts:"var(--accent2)",proficiency:"var(--accent2)",kindness:"var(--accent)",charm:"var(--accent2)"};card.dataset.palaceStat=statKey;card.style.setProperty("--palace-accent",palaceThemes[statKey]||"var(--accent2)");
+      const signature=[p.id,p.status,p.routeSecured,statKey,(p.subtasks||[]).map(s=>s.done?1:0).join("")].join("|");if(card.dataset.palaceSignature===signature)return;card.dataset.palaceSignature=signature;const palaceThemes={knowledge:"var(--accent)",guts:"var(--accent2)",proficiency:"var(--accent2)",kindness:"var(--accent)",charm:"var(--accent2)",imagination:"var(--accent)"};card.dataset.palaceStat=statKey;card.style.setProperty("--palace-accent",palaceThemes[statKey]||"var(--accent2)");
       let identity=q(".palace-identity",card);if(!identity){identity=document.createElement("div");identity.className="palace-identity";q(".project-title",card)?.before(identity)}
       const statName=typeof socialStatName==="function"?socialStatName(statKey):statKey;identity.innerHTML=`<span class="palace-sigil" aria-hidden="true">${escHTML(statKey.slice(0,1).toUpperCase())}</span><span>${escHTML(statName)} DOMAIN</span>`;
       const progress=(p.subtasks||[]).length?((p.subtasks||[]).filter(s=>s.done).length/(p.subtasks||[]).length*100):(p.routeSecured||p.status==="completed"?100:0);

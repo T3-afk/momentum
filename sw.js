@@ -1,4 +1,4 @@
-const CACHE="momentum-pwa-v27-5";
+const CACHE="momentum-pwa-v27-6";
 const APP_SHELL=[
   "./",
   "./index.html",

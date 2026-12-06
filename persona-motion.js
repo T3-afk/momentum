@@ -4,14 +4,16 @@
    functions (the only one it calls is completeProject, after you hold to send a Calling Card). */
 (()=>{
   "use strict";
-  const VERSION="27.5.0";
+  const VERSION="27.6.0";
   const q=(s,r=document)=>r.querySelector(s),qa=(s,r=document)=>[...r.querySelectorAll(s)];
   const esc=v=>String(v??"").replace(/[&<>'"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"}[c]));
   const reducedQuery=matchMedia("(prefers-reduced-motion: reduce)");
   const still=()=>reducedQuery.matches;
   const SNAP="cubic-bezier(.16,1,.3,1)";
   const PAGE_LABEL={mainPage:"Main",inboxPage:"Inbox",notesPage:"Notes",mementosPage:"Mementos",projectsPage:"Palaces",statsPage:"Stats",settingsPage:"Settings"};
-  const STAT_KEYS=()=>typeof SOCIAL_STAT_KEYS!=="undefined"?SOCIAL_STAT_KEYS:["knowledge","guts","proficiency","kindness","charm"];
+  const STAT_KEYS=()=>typeof SOCIAL_STAT_KEYS!=="undefined"?SOCIAL_STAT_KEYS:["knowledge","guts","proficiency","kindness","charm","imagination"];
+  /* The star's points, clockwise from the top (index.html decides the order). */
+  const STAR_KEYS=()=>typeof SOCIAL_RADAR_ORDER!=="undefined"?SOCIAL_RADAR_ORDER:STAT_KEYS();
 
   function anim(el,frames,opts={}){
     if(!el?.animate)return null;
@@ -340,15 +342,15 @@
   }
   function flushLevelUps(){const next=levelQueue.shift();if(next)setTimeout(()=>playStar(...next),260)}
   function playStar(award,source){
-    const keys=STAT_KEYS(),key=keys.includes(award.stat)?award.stat:keys[0],idx=keys.indexOf(key),d=data();
+    const keys=STAR_KEYS(),key=keys.includes(award.stat)?award.stat:keys[0],idx=keys.indexOf(key),d=data();
     const levels=keys.map(k=>typeof socialStatInfo==="function"&&d?socialStatInfo(k,d).level:1);
     const to=Number(award.after?.level)||levels[idx],from=Math.min(to,Number(award.before?.level)||Math.max(1,to-1));levels[idx]=to;
     const name=typeof socialStatName==="function"?socialStatName(key):key,title=typeof socialStatTitle==="function"?socialStatTitle(key,to):"";
     let el=q("#mmStar");if(!el){el=document.createElement("div");el.id="mmStar";el.className="mm-star";el.setAttribute("role","status");document.body.append(el)}
-    el.innerHTML=`<div class="mm-star-wrap"><div class="mm-star-name"></div><svg viewBox="0 0 500 500" aria-hidden="true" focusable="false">${[10,8,6,4,2].map(l=>`<polygon class="ring" points="${starPoints([l,l,l,l,l])}"/>`).join("")}<polygon class="area"/><circle class="burst" r="0"/></svg><div class="mm-star-lv"><b>Lv. ${to}</b> ${esc(title)}</div><small class="mm-star-src">${esc(source?`From ${source}`:"Level up")}</small></div>`;
+    el.innerHTML=`<div class="mm-star-wrap"><div class="mm-star-name"></div><svg viewBox="0 0 500 500" aria-hidden="true" focusable="false">${[10,8,6,4,2].map(l=>`<polygon class="ring" points="${starPoints(keys.map(()=>l))}"/>`).join("")}<polygon class="area"/><circle class="burst" r="0"/></svg><div class="mm-star-lv"><b>Lv. ${to}</b> ${esc(title)}</div><small class="mm-star-src">${esc(source?`From ${source}`:"Level up")}</small></div>`;
     cutout(q(".mm-star-name",el),name);
     const area=q(".area",el),burst=q(".burst",el),lv=q(".mm-star-lv",el);
-    const angle=(-90+idx*72)*Math.PI/180,outer=60+130*(to-1)/9;burst.setAttribute("cx",(250+Math.cos(angle)*outer).toFixed(1));burst.setAttribute("cy",(250+Math.sin(angle)*outer).toFixed(1));
+    const angle=(-90+idx*360/keys.length)*Math.PI/180,outer=60+130*(to-1)/9;burst.setAttribute("cx",(250+Math.cos(angle)*outer).toFixed(1));burst.setAttribute("cy",(250+Math.sin(angle)*outer).toFixed(1));
     el.classList.add("show");
     let raf=0,timer=0;
     const done=()=>{cancelAnimationFrame(raf);clearTimeout(timer);el.classList.remove("show");el.innerHTML="";el.removeEventListener("click",done);flushLevelUps()};
